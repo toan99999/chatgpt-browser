@@ -226,9 +226,14 @@ jobs:
       # tar aborts with "file changed as we read it" on profile_log_*.json
       # files that Gecko keeps rewriting while the objdir is compressed.
       # Delete them first — they are diagnostics, not build inputs.
-      - name: Drop changing Gecko logs before partial save
+      # Same failure on third_party/llama.cpp killed Claude run #18's and
+      # MuSe run #44's partial saves, so drop that build dir too; its
+      # objects rebuild on resume.
+      - name: Drop changing Gecko logs and llama.cpp before partial save
         if: ${{ always() && (steps.gecko_build.outcome == 'failure' || steps.gecko_build.outcome == 'cancelled') }}
-        run: find engine/firefox/obj-aarch64-apple-ios -name 'profile_log_*.json' -delete || true
+        run: |
+          find engine/firefox/obj-aarch64-apple-ios -name 'profile_log_*.json' -delete || true
+          rm -rf engine/firefox/obj-aarch64-apple-ios/third_party/llama.cpp || true
 
       # Bank progress when Build Gecko is cut short (step timeout or job
       # cap): without this, a cancelled run saved NOTHING and the next retry
