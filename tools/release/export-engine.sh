@@ -285,7 +285,7 @@ manifest = {
         "dylib_count": $DYLIB_COUNT,
         "header_count": $HEADER_COUNT,
         "default_theme_included": True,
-        "mozpack_included": $MOZPACK_INCLUDED,
+        "mozpack_included": "$MOZPACK_INCLUDED" == "true",
         "dist_bin_stripped": False
     },
     "licenses_note": "$LICENSE_NOTE",
