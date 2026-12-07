@@ -111,15 +111,18 @@ jobs:
 
       # Khôi phục cache dependencies để probe F2 đọc được Clang bootstrap
       # thật trong ~/.mozbuild (workflow này trước đây không restore nên
-      # probe báo "not-found").
+      # probe báo "not-found"). Dùng cache/restore (chỉ đọc, KHÔNG lưu):
+      # job publish không build gì nên ~/.mozbuild của nó rỗng — dùng
+      # actions/cache@v4 sẽ lưu đè entry rỗng và làm hỏng cache của build.
+      # Key phải khớp đúng key build lưu, gồm cả ${{ runner.arch }}.
       - name: Restore Gecko dependency cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             ~/.mozbuild
-          key: buildcache-gecko-deps-${{ inputs.variant }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
+          key: buildcache-gecko-deps-${{ inputs.variant }}-${{ runner.arch }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
 
       # Khôi phục objdir EXACT-HIT duy nhất — không dùng restore-keys partial:
       # publish chỉ được làm từ build hoàn chỉnh, không phải partial cache.
@@ -139,6 +142,14 @@ jobs:
 
       # File upload qua giao diện web GitHub không giữ bit +x (mode 100644)
       # nên export-engine.sh không chạy được bằng ./... — cấp quyền tại đây.
+      # zstd CLI: script nén .tar.zst bằng `tar -I zstd` (hoặc tar --zstd);
+      # runner macos-26 KHÔNG có sẵn zstd dùng được (dry-run #4 fail:
+      # "tar: Couldn't open zstd"). Cài trước khi export. (Job publish
+      # của MuSe có zstd nhờ `brew install llvm` kéo theo; workflow này
+      # không có bước brew nên phải cài riêng.)
+      - name: Install zstd for packaging
+        run: brew install zstd
+
       - name: Make export script executable
         run: chmod +x tools/release/export-engine.sh
 
