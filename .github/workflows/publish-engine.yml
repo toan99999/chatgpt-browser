@@ -81,6 +81,17 @@ jobs:
         id: rust_toolchain
         run: echo "hash=$(rustc -Vv | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
+      # Cần checkout engine/firefox để export-engine.sh đọc Gecko commit
+      # và lấy default-theme/ từ source. PHẢI init TRƯỚC khi restore objdir
+      # cache: bước restore tạo sẵn thư mục engine/firefox/ (chứa
+      # obj-aarch64-apple-ios) nên git submodule update sau đó sẽ từ chối
+      # clone vào thư mục đã tồn tại và không rỗng.
+      # (Lỗi publish #1 run 47732317552: Initialize Gecko submodule fail.)
+      - name: Initialize Gecko submodule
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --depth 1 engine/firefox
+
       # Khôi phục objdir EXACT-HIT duy nhất — không dùng restore-keys partial:
       # publish chỉ được làm từ build hoàn chỉnh, không phải partial cache.
       - name: Restore Gecko objdir cache (exact only)
@@ -97,12 +108,10 @@ jobs:
           echo "Chạy một lần build Gecko hoàn chỉnh trước (build-chatgpt.yml), rồi chạy lại workflow này."
           exit 1
 
-      # Cần checkout engine/firefox để export-engine.sh đọc Gecko commit
-      # và lấy default-theme/ từ source.
-      - name: Initialize Gecko submodule
-        run: |
-          git submodule sync --recursive
-          git submodule update --init --depth 1 engine/firefox
+      # File upload qua giao diện web GitHub không giữ bit +x (mode 100644)
+      # nên export-engine.sh không chạy được bằng ./... — cấp quyền tại đây.
+      - name: Make export script executable
+        run: chmod +x tools/release/export-engine.sh
 
       - name: Export prebuilt engine
         id: export
