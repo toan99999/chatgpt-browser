@@ -26,9 +26,10 @@
 #   tools/release/export-engine.sh --variant standard \
 #       --build-args '--use-sccache --auto-clobber' [--engine-id <id>]
 #
-# CHƯA XÁC MINH:
-#   - zstd có sẵn trên runner macos-26 hay không (script kiểm tra và báo rõ
-#     nếu thiếu: brew install zstd).
+# ĐÃ XÁC MINH (dry-run #4/#5/#6):
+#   - zstd có sẵn qua brew tại /opt/homebrew/bin/zstd (v1.6.0); NHƯNG
+#     `tar -I zstd` / `tar --zstd` đều fail ("Couldn't open zstd") dù
+#     zstd có trên PATH — script dùng dạng pipe + đường dẫn tuyệt đối.
 #   - Kích thước tarball so với giới hạn 2 GiB/asset của GitHub Releases
 #     (chưa có objdir thật để đo — script in kích thước ra để đối chiếu).
 #   - Chưa có dSYM đầy đủ của XUL: gói debug chỉ bảo toàn binary gốc chưa
@@ -79,9 +80,18 @@ sha256_file() {
 }
 
 command -v python3 >/dev/null 2>&1 || { echo "export-engine.sh: thiếu python3" >&2; exit 1; }
-# Nén bằng libarchive của macOS (tar --zstd); nếu bsdtar trên runner không
-# hỗ trợ zstd thì cài CLI: brew install zstd, rồi dùng tar -I zstd.
-# (CHƯA XÁC MINH zstd có sẵn trên runner macos-26 theo cách nào.)
+# zstd: phân giải đường dẫn TUYỆT ĐỐI một lần, dùng cho cả nén (§5) và
+# kiểm tra lại (§6). `tar -I zstd` / `tar --zstd` đã fail 3 lần trên
+# runner này (dry-run #4/#5/#6: "tar: Couldn't open zstd") dù `command -v
+# zstd` tìm thấy /opt/homebrew/bin/zstd và `zstd --version` chạy được —
+# tar tự exec zstd qua execvp không mở được; shell exec trực tiếp bằng
+# đường dẫn tuyệt đối thì chắc chắn. Dạng pipe này cũng là dạng script
+# MuSe đã chạy thành công (publish run #4).
+ZSTD_BIN="$(command -v zstd 2>/dev/null || echo /opt/homebrew/bin/zstd)"
+if [ ! -x "$ZSTD_BIN" ]; then
+	echo "export-engine.sh: không tìm thấy zstd (cần brew install zstd)" >&2
+	exit 1
+fi
 
 # --- 1. Kiểm tra objdir HOÀN CHỈNH (không phải partial cache) ---
 [ -f "$OBJDIR/dist/bin/XUL" ] || {
@@ -236,22 +246,23 @@ cat > "$DSTAGE/debug-manifest.json" <<EOF
 EOF
 
 # --- 5. Nén .tar.zst ---
-# Thứ tự thử: (1) tar -I zstd khi có CLI zstd (GNU tar + BSD tar đều được);
-# (2) tar --zstd (bsdtar trên macOS dùng zstd built-in của libarchive);
-# (3) thất bại thì báo rõ và hướng dẫn cài (brew install zstd).
+# Dạng pipe: tar ghi ra stdout, zstd (đường dẫn tuyệt đối $ZSTD_BIN) nén
+# vào file .tmp. KHÔNG dùng `tar -I zstd` / `tar --zstd`: tar tự exec
+# zstd đã fail 3 lần trên runner này (dry-run #4/#5/#6) dù zstd có trên
+# PATH và chạy được — pipe qua shell thì chắc chắn (script MuSe dùng
+# đúng dạng này và đã publish thành công run #4).
 # Ghi ra file .tmp rồi mv khi xong để không để lại tarball rỗng khi lỗi.
 compress_tar() {
 	_src_dir="$1"
 	_out="$2"
-	if command -v zstd >/dev/null 2>&1; then
-		tar -I zstd -cf "$_out.tmp" -C "$WORK_TMP" "$_src_dir" && mv "$_out.tmp" "$_out"
-	elif tar --zstd -cf "$_out.tmp" -C "$WORK_TMP" "$_src_dir" 2>/dev/null; then
-		mv "$_out.tmp" "$_out"
-	else
-		rm -f "$_out.tmp"
-		echo "export-engine.sh: không nén được .tar.zst (thiếu zstd). Cài bằng: brew install zstd" >&2
-		return 1
-	fi
+	# Dạng pipe y hệt script MuSe (đã publish thành công run #4):
+	# tar ghi ra stdout, zstd (đường dẫn tuyệt đối) nén vào file .tmp.
+	# set -e bắt lỗi zstd (lệnh cuối pipeline); lỗi tar (lệnh đầu) mà
+	# zstd vẫn nén được phần dữ liệu partial sẽ bị §6 bắt (đọc lại +
+	# đếm entry). Không dùng PIPESTATUS (bashism — /bin/sh trên Linux
+	# là dash, sẽ lỗi "Bad substitution").
+	tar -cf - -C "$WORK_TMP" "$_src_dir" | "$ZSTD_BIN" -19 --threads=0 -o "$_out.tmp"
+	mv "$_out.tmp" "$_out"
 }
 PREBUILT_TAR="gecko-prebuilt-$ENGINE_ID.tar.zst"
 DEBUG_TAR="gecko-debug-$ENGINE_ID.tar.zst"
@@ -301,13 +312,23 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 EOF
 cp "$STAGE/checksums.sha256" "$OUT_DIR/checksums.sha256"
 
-# --- 6. Kiểm tra vòng tròn: đọc lại tarball bằng libarchive ---
-tar -tf "$OUT_DIR/$PREBUILT_TAR" | head -n 5 >/dev/null || {
-	echo "export-engine.sh: tarball prebuilt không đọc lại được." >&2; exit 1
-}
-tar -tf "$OUT_DIR/$DEBUG_TAR" | head -n 5 >/dev/null || {
-	echo "export-engine.sh: tarball debug không đọc lại được." >&2; exit 1
-}
+# --- 6. Kiểm tra vòng tròn: giải nén lại và đếm entry ---
+# Dùng pipe qua $ZSTD_BIN thay vì `tar -tf FILE` trực tiếp: libarchive
+# trên runner này chưa chắc tự giải nén .zst được (cùng nguyên nhân
+# tar -I fail — nó cũng cần exec zstd). Đặt pipeline trong `if` để
+# set -e không thoát trước khi kịp báo lỗi; đếm entry để bắt tarball
+# rỗng/cụt (tar fail giữa chừng mà zstd vẫn nén được phần partial).
+for _pair in "prebuilt:$OUT_DIR/$PREBUILT_TAR" "debug:$OUT_DIR/$DEBUG_TAR"; do
+	_label="${_pair%%:*}"; _file="${_pair#*:}"
+	if "$ZSTD_BIN" -dc "$_file" 2>/dev/null | tar -tf - > "$WORK_TMP/verify-$_label.txt" 2>/dev/null; then
+		_count="$(wc -l < "$WORK_TMP/verify-$_label.txt" | tr -d ' ')"
+		if [ -z "$_count" ] || [ "$_count" -lt 5 ]; then
+			echo "export-engine.sh: tarball $_label không đọc lại được (entries: ${_count:-0})." >&2; exit 1
+		fi
+	else
+		echo "export-engine.sh: tarball $_label không đọc lại được." >&2; exit 1
+	fi
+done
 
 echo "XONG. ENGINE_ID=$ENGINE_ID"
 echo "  $OUT_DIR/$PREBUILT_TAR ($PREBUILT_SIZE byte, sha256 $PREBUILT_SHA)"
