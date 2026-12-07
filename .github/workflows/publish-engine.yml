@@ -101,6 +101,26 @@ jobs:
       - name: Update Gecko source
         run: ./tools/development/update-gecko.sh
 
+      # Bắt buộc: nhiều patch của Reynard THÊM file header mới (ví dụ
+      # xpcom/base/MemoryPressureLevelIOS.h) mà dist/include trong objdir
+      # symlink tới. Build thường chạy apply-patches.sh nên các file này
+      # tồn tại; publish không chạy thì symlink treo và cp -RL fail.
+      # (Lỗi dry-run #3 run 47735904373: Export prebuilt engine fail.)
+      - name: Apply Gecko patches
+        run: ./tools/development/apply-patches.sh
+
+      # Khôi phục cache dependencies để probe F2 đọc được Clang bootstrap
+      # thật trong ~/.mozbuild (workflow này trước đây không restore nên
+      # probe báo "not-found").
+      - name: Restore Gecko dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.mozbuild
+          key: buildcache-gecko-deps-${{ inputs.variant }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
+
       # Khôi phục objdir EXACT-HIT duy nhất — không dùng restore-keys partial:
       # publish chỉ được làm từ build hoàn chỉnh, không phải partial cache.
       - name: Restore Gecko objdir cache (exact only)
