@@ -147,8 +147,16 @@ jobs:
       # "tar: Couldn't open zstd"). Cài trước khi export. (Job publish
       # của MuSe có zstd nhờ `brew install llvm` kéo theo; workflow này
       # không có bước brew nên phải cài riêng.)
+      # Dry-run #5 (run 47740127796) vẫn fail cùng lỗi dù bước này chạy
+      # OK (11s): brew cài vào /opt/homebrew/bin nhưng thư mục đó chưa
+      # chắc đã có trong PATH của step Export — nên ghi rõ vào GITHUB_PATH
+      # để mọi step sau đều thấy, và kiểm tra ngay tại đây (fail nhanh
+      # nếu zstd thực sự không cài được).
       - name: Install zstd for packaging
-        run: brew install zstd
+        run: |
+          brew install zstd
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          command -v zstd && zstd --version
 
       - name: Make export script executable
         run: chmod +x tools/release/export-engine.sh
