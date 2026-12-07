@@ -92,6 +92,15 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --depth 1 engine/firefox
 
+      # Submodule trên main đang ghim ở commit cũ 6181e6b5, KHÔNG phải commit
+      # của release tag trong engine/release.txt (33d56988). Build thường
+      # chạy update-gecko.sh để checkout đúng tag nên không gặp lỗi này;
+      # publish cũng phải chạy nó, nếu không export-engine.sh chặn vì
+      # checkout local không khớp Gecko commit.
+      # (Lỗi dry-run #2 run 47734505831: Export prebuilt engine fail.)
+      - name: Update Gecko source
+        run: ./tools/development/update-gecko.sh
+
       # Khôi phục objdir EXACT-HIT duy nhất — không dùng restore-keys partial:
       # publish chỉ được làm từ build hoàn chỉnh, không phải partial cache.
       - name: Restore Gecko objdir cache (exact only)
