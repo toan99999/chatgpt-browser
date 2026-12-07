@@ -318,17 +318,22 @@ cp "$STAGE/checksums.sha256" "$OUT_DIR/checksums.sha256"
 # tar -I fail — nó cũng cần exec zstd). Đặt pipeline trong `if` để
 # set -e không thoát trước khi kịp báo lỗi; đếm entry để bắt tarball
 # rỗng/cụt (tar fail giữa chừng mà zstd vẫn nén được phần partial).
-for _pair in "prebuilt:$OUT_DIR/$PREBUILT_TAR" "debug:$OUT_DIR/$DEBUG_TAR"; do
-	_label="${_pair%%:*}"; _file="${_pair#*:}"
+# Ngưỡng tối thiểu theo từng gói (prebuilt có hàng nghìn file;
+# debug chỉ có đúng 4 entry: thư mục gốc, bin/, bin/XUL,
+# debug-manifest.json — dry-run #7 fail vì ngưỡng cũ 5 là sai).
+verify_tarball() {
+	_label="$1"; _file="$2"; _min="$3"
 	if "$ZSTD_BIN" -dc "$_file" 2>/dev/null | tar -tf - > "$WORK_TMP/verify-$_label.txt" 2>/dev/null; then
 		_count="$(wc -l < "$WORK_TMP/verify-$_label.txt" | tr -d ' ')"
-		if [ -z "$_count" ] || [ "$_count" -lt 5 ]; then
-			echo "export-engine.sh: tarball $_label không đọc lại được (entries: ${_count:-0})." >&2; exit 1
+		if [ -z "$_count" ] || [ "$_count" -lt "$_min" ]; then
+			echo "export-engine.sh: tarball $_label không đọc lại được (entries: ${_count:-0}, cần ≥ $_min)." >&2; exit 1
 		fi
 	else
 		echo "export-engine.sh: tarball $_label không đọc lại được." >&2; exit 1
 	fi
-done
+}
+verify_tarball "prebuilt" "$OUT_DIR/$PREBUILT_TAR" 100
+verify_tarball "debug" "$OUT_DIR/$DEBUG_TAR" 4
 
 echo "XONG. ENGINE_ID=$ENGINE_ID"
 echo "  $OUT_DIR/$PREBUILT_TAR ($PREBUILT_SIZE byte, sha256 $PREBUILT_SHA)"
