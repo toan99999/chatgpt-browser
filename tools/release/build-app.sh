@@ -29,6 +29,16 @@ mkdir -p "$DIST_DIR"
 
 cp "$XCCONFIG_PATH" "$BUILD_XCCONFIG_PATH"
 
+# B.2 — Prebuilt Engine: khi GECKO_DIST_OVERRIDE được đặt (job build tải
+# prebuilt khớp ENGINE_ID và ghi vào $GITHUB_ENV), trỏ bản copy của xcconfig
+# sang dist của prebuilt thay cho objdir build tại chỗ. AddGecko.sh (chạy
+# trong Xcode build phase) đọc GECKO_DIST từ xcconfig này.
+if [ -n "${GECKO_DIST_OVERRIDE:-}" ]; then
+	sed -i '' -E \
+		-e "s|^GECKO_DIST = .*|GECKO_DIST = $GECKO_DIST_OVERRIDE|" \
+		"$BUILD_XCCONFIG_PATH"
+fi
+
 BUILD_SHA=$(git -C "$ROOT_DIR" rev-parse HEAD | cut -c1-7)
 sed -i '' -E \
 	-e "s|^CURRENT_BUILD = .*|CURRENT_BUILD = $BUILD_SHA|" \

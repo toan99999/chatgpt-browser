@@ -4,6 +4,26 @@
 name: Build ChatGPT (TrollStore)
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build mode: auto (default — try prebuilt, fall back to full Gecko build), app-only (require a verified prebuilt; fail instead of falling back), engine-only (compile/resume the engine; skip app packaging)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - app-only
+          - engine-only
+      build_omnijar:
+        description: "B.6 trial (opt-in): stage omni.ja from the engine and copy it into the app"
+        required: false
+        default: false
+        type: boolean
+      engine_source_repo:
+        description: "T3-X: repository holding the prebuilt engine release (e.g. toan99999/muse-browser). Empty = this repository."
+        required: false
+        default: ''
+        type: string
 
   # keep-warm — scheduled cache-hit build twice a week (Sun & Wed 03:00 UTC) so the Gecko objdir/sccache caches stay warm; free on public repos.
   schedule:
@@ -15,7 +35,16 @@ on:
       - '.github/workflows/build.yml'
       - 'browser/**'
       - 'tools/release/**'
+      # B.3 — Build lại khi engine/patch/toolchain đổi (trước đây thiếu nên
+      # sửa patch C++ không tự trigger build).
+      - 'engine/release.txt'
+      - 'patches/**'
+      - 'tools/development/**'
 
+# Caller giữ contents: read (build app thường chỉ cần đọc). Publish Prebuilt
+# Engine làm ở workflow chuyên biệt .github/workflows/publish-engine.yml
+# (có contents: write riêng) — reusable workflow không thể tự nâng quyền
+# vượt caller, nên KHÔNG nhét export vào đây (phát hiện của GPT, B.1).
 permissions:
   contents: read
 
@@ -27,3 +56,8 @@ jobs:
       build_normal_ipa: false
       build_trollstore_tipa: true
       build_jailbroken_ipa: false
+      # P2: push/schedule khong co inputs -> `||` tra ve mac dinh (auto /
+      # false / ''), khong ghi de default cua build.yml.
+      build_mode: ${{ inputs.build_mode || 'auto' }}
+      build_omnijar: ${{ inputs.build_omnijar || false }}
+      engine_source_repo: ${{ inputs.engine_source_repo || '' }}
