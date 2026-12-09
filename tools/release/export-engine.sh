@@ -193,7 +193,7 @@ mkdir -p "$STAGE/dist" "$OUT_DIR"
 
 cp -RL "$OBJDIR/dist/include" "$STAGE/dist/include"
 # dist/bin giữ nguyên binary gốc, CHƯA strip (cp -R, không -L ép buộc ngoài symlink vốn có).
-cp -R "$OBJDIR/dist/bin" "$STAGE/dist/bin"
+cp -RL "$OBJDIR/dist/bin" "$STAGE/dist/bin"
 cp -R "$DEFAULT_THEME_DIR" "$STAGE/default-theme"
 
 # --- mozpack-tools: bộ công cụ đóng gói omni.ja (B.6) của ĐÚNG Gecko revision ---
