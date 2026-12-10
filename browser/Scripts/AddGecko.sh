@@ -59,12 +59,21 @@ cp -fL "${GECKO_DIST_BIN}/XUL" "${FRAMEWORKS_DIR}/XUL"
 STRIP_GECKO_SYMBOLS="${STRIP_GECKO_SYMBOLS:-0}"
 STRIP_GECKO_ALLOWLIST="${STRIP_GECKO_ALLOWLIST:-XUL}"
 if [ "${STRIP_GECKO_SYMBOLS}" = "1" ]; then
+	stripped=0
 	for strip_file in ${STRIP_GECKO_ALLOWLIST}; do
 		if [ -f "${FRAMEWORKS_DIR}/${strip_file}" ]; then
 			echo "AddGecko.sh: strip -x ${strip_file}"
-			xcrun strip -x "${FRAMEWORKS_DIR}/${strip_file}"
+			xcrun strip -x "${FRAMEWORKS_DIR}/${strip_file}" || { echo "AddGecko.sh: ERROR: strip failed for ${strip_file}"; exit 1; }
+			stripped=$((stripped + 1))
+		else
+			echo "AddGecko.sh: ERROR: strip target missing: ${strip_file}"
+			exit 1
 		fi
 	done
+	if [ "${stripped}" = "0" ]; then
+		echo "AddGecko.sh: ERROR: STRIP_GECKO_SYMBOLS=1 but nothing was stripped"
+		exit 1
+	fi
 fi
 
 for file in "${FRAMEWORKS_DIR}/XUL" "${FRAMEWORKS_DIR}/"*.dylib; do
