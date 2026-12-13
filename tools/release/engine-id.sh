@@ -8,7 +8,7 @@
 #   - tools/release/export-engine.sh (chạy trên macOS)
 # nên 2 job tính ra cùng 1 ID. Thành phần:
 #   gecko-commit, patches-sha256, mozconfig-normalized, build_args,
-#   toolchain=xcode-26.6/macos-26/rust-stable, release-tag
+#   toolchain=xcode-27.2/xcode-27/rust-stable, release-tag
 # ID = sha256 đầy đủ 64 ký tự.
 #
 # Công thức A cũ (10 dòng, trước 2026-12-07) ĐÃ NGHỈ DÙNG: nó đo live
@@ -23,7 +23,7 @@
 #
 # Cách dùng (giữ nguyên giao diện CLI cũ để build.yml không đổi):
 #   tools/release/engine-id.sh --variant standard \
-#       --build-args '--use-sccache --auto-clobber'
+#       --build-args ''
 # In ra stdout (chỉ 3 dòng này):
 #   ENGINE_ID=<sha256 đầy đủ 64 ký tự>
 #   ENGINE_ID_FULL=<sha256 đầy đủ 64 ký tự>   (giữ để tương thích)
@@ -101,7 +101,7 @@ MOZCONFIG_NORM="$(grep -o 'ac_add_options --[^"]*' "$ROOT_DIR/tools/development/
 
 # 4. Toolchain PIN cố định — không đo live (rustc -Vv / xcodebuild đổi theo
 #    runner sẽ làm ID lệch giữa job resolve và job export).
-TOOLCHAIN_PIN="xcode-26.6/macos-26/rust-stable"
+TOOLCHAIN_PIN="xcode-27.2/xcode-27/rust-stable"
 
 FINGERPRINT="$(printf 'gecko-commit=%s\npatches-sha256=%s\nmozconfig-normalized=%s build_args=%s\ntoolchain=%s\nrelease-tag=%s\n' \
 	"$GECKO_COMMIT" \

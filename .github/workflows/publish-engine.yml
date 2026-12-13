@@ -22,7 +22,7 @@
 # dry_run=false khi đã kiểm tra xong manifest/checksums và muốn publish thật.
 #
 # CHƯA XÁC MINH:
-#   - libarchive trên runner macos-26 có hỗ trợ zstd (tar --zstd) hay không
+#   - libarchive trên runner xcode-27 có hỗ trợ zstd (tar --zstd) hay không
 #     (export-engine.sh sẽ báo rõ nếu thất bại).
 #   - Kích thước tarball so với giới hạn 2 GiB/asset của GitHub Releases.
 #   - Repo đã bật "immutable releases" hay chưa (bật trong Settings để tag
@@ -64,7 +64,7 @@ permissions:
 jobs:
   publish:
     name: Export + publish prebuilt engine
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -89,7 +89,7 @@ jobs:
       # (Lỗi publish #1 run 47732317552: Initialize Gecko submodule fail.)
       - name: Initialize Gecko submodule
         run: |
-          git submodule sync --recursive
+          git submodule sync -- engine/firefox
           git submodule update --init --depth 1 engine/firefox
 
       # Submodule trên main đang ghim ở commit cũ 6181e6b5, KHÔNG phải commit
@@ -124,6 +124,17 @@ jobs:
             ~/.mozbuild
           key: buildcache-gecko-deps-${{ inputs.variant }}-${{ runner.arch }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
 
+      # build_args hash phai khop build.yml (sha256(build_args)[:16]);
+      # standard='' , nojemalloc='--disable-jemalloc' (0.25.0 bo flag sccache).
+      # Thieu thanh phan nay thi key khong bao gio exact-hit objdir build luu.
+      - name: Hash build args for cache key
+        id: build_args_hash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.variant }}" = "nojemalloc" ]; then BUILD_ARGS='--disable-jemalloc'; else BUILD_ARGS=''; fi
+          hash="$(printf '%s' "$BUILD_ARGS" | shasum -a 256 | cut -c1-16)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
       # Khôi phục objdir EXACT-HIT duy nhất — không dùng restore-keys partial:
       # publish chỉ được làm từ build hoàn chỉnh, không phải partial cache.
       - name: Restore Gecko objdir cache (exact only)
@@ -131,7 +142,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: engine/firefox/obj-aarch64-apple-ios
-          key: gecko-objdir-${{ inputs.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
+          key: gecko-objdir-${{ inputs.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
 
       - name: Fail if no exact objdir cache
         if: steps.gecko_objdir.outputs.cache-hit != 'true'
@@ -143,7 +154,7 @@ jobs:
       # File upload qua giao diện web GitHub không giữ bit +x (mode 100644)
       # nên export-engine.sh không chạy được bằng ./... — cấp quyền tại đây.
       # zstd CLI: script nén .tar.zst bằng `tar -I zstd` (hoặc tar --zstd);
-      # runner macos-26 KHÔNG có sẵn zstd dùng được (dry-run #4 fail:
+      # runner xcode-27 KHÔNG có sẵn zstd dùng được (dry-run #4 fail:
       # "tar: Couldn't open zstd"). Cài trước khi export. (Job publish
       # của MuSe có zstd nhờ `brew install llvm` kéo theo; workflow này
       # không có bước brew nên phải cài riêng.)
@@ -200,7 +211,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --prerelease \
             --title "Prebuilt Engine ${{ steps.export.outputs.engine_id }} (ChatGPT, ${{ inputs.variant }})" \
-            --notes "Prebuilt Gecko engine cho ChatGPT 0.24.2 (Firefox 161.0.1, variant ${{ inputs.variant }}). Xem manifest.json trong release để đối chiếu Gecko commit, patch set, cấu hình và toolchain. Không dùng làm release cho người dùng — chỉ để workflow build app tải về." \
+            --notes "Prebuilt Gecko engine cho ChatGPT 0.25.0 (Firefox 162.0, variant ${{ inputs.variant }}). Xem manifest.json trong release để đối chiếu Gecko commit, patch set, cấu hình và toolchain. Không dùng làm release cho người dùng — chỉ để workflow build app tải về." \
             "dist/engine-export/gecko-prebuilt-${{ steps.export.outputs.engine_id }}.tar.zst" \
             "dist/engine-export/gecko-debug-${{ steps.export.outputs.engine_id }}.tar.zst" \
             "dist/engine-export/manifest.json" \
