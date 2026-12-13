@@ -92,7 +92,7 @@ jobs:
             ) {
               variants.push({
                 variant: 'standard',
-                build_args: '--use-sccache --auto-clobber',
+                build_args: '',
                 sccache_namespace: 'standard',
               });
             }
@@ -102,7 +102,7 @@ jobs:
             ) {
               variants.push({
                 variant: 'nojemalloc',
-                build_args: '--disable-jemalloc --use-sccache --auto-clobber',
+                build_args: '--disable-jemalloc',
                 sccache_namespace: 'nojemalloc',
               });
             }
@@ -204,7 +204,7 @@ jobs:
     # macos-26-intel) was cancelled: its sccache reuse was uncertain (host
     # rustc differs, C++ reuse unproven) and a cold-ish rebuild on slower
     # per-core Intel risked the 6h cap again.
-    runs-on: macos-26
+    runs-on: xcode-27
     concurrency:
       group: gecko-engine-writer-${{ github.repository }}
       cancel-in-progress: false
@@ -236,9 +236,9 @@ jobs:
       - name: Set up latest Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.6'
+          xcode-version: '27.2'
 
-      # U01: pin the Xcode version in the idevice cache key (the toolchain
+      # U01: pin the Xcode version in the deps cache key (the toolchain
       # in the key must match the runner that built the .a).
       - name: Record Xcode version for cache keys
         id: xcode_version
@@ -338,28 +338,13 @@ jobs:
         # --enable-bootstrap đã cung cấp đủ công cụ trong ~/.mozbuild
         # (CHƯA XÁC MINH, A.2 chưa xong) — chưa bỏ.
         run: |
-          brew install python@3.12 lld cbindgen llvm
-          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          brew install python@3.14 zstd
+          echo "$(brew --prefix python@3.14)/libexec/bin" >> "$GITHUB_PATH"
 
 
-      # P2 (GPT vong 2 hang 4 + Gemini): tach khoi tao submodule idevice
-      # khoi submodule Gecko. Idevice init CHAY LUON (ke ca prebuilt hit):
-      # (1) build-idevice.sh can source neu cache miss; (2) hashFiles() cua
-      # idevice cache key can Cargo.lock/Cargo.toml ton tai — neu skip init
-      # thi key suy giam (thieu dau vao). Gecko init chi khi can build engine.
-      - name: Initialize idevice submodule
-        if: inputs.build_mode != 'engine-only'
-        run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive support/idevice
-
-      # U01: pin the idevice submodule commit in the cache key.
-      - name: Record idevice submodule commit
-        id: idevice_commit
-        if: inputs.build_mode != 'engine-only'
-        run: echo "commit=$(git -C support/idevice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # 0.25.0: idevice submodule da bi upstream bo — build-deps.sh tu fetch
+      # idevice + ZIPFoundation theo revision pin trong script (xem buoc
+      # Restore/Build third-party dependencies ben duoi).
 
       - name: Initialize Gecko submodule
         if: steps.prebuilt.outputs.prebuilt_ok != 'true'
@@ -378,7 +363,7 @@ jobs:
       # prebuilt miss) VA cho hash key cua cache idevice/deps/objdir — ma
       # cac buoc restore cache chay TRUOC buoc kiem tra .a, nen khong the
       # gate cai dat theo ket qua kiem tra. Chi phi ~0,1 phut theo A.2.
-      # Cai ton 2,2-2,9 phut la `cargo build` trong build-idevice.sh, buoc
+      # Cai ton 2,2-2,9 phut la `cargo build` trong build-deps.sh, buoc
       # do DA gate theo .a (xem "Build idevice support library").
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -401,44 +386,41 @@ jobs:
           restore-keys: |
             buildcache-gecko-deps-${{ matrix.variant }}-${{ runner.arch }}-${{ steps.rust_toolchain.outputs.hash }}-
 
-      - name: Restore idevice build cache
-        id: idevice_cache
+      # 0.25.0: deps (idevice + ZIPFoundation static) do build-deps.sh build,
+      # cache theo toolchain + hash build-deps.sh (revision pin nam trong script).
+      - name: Restore third-party dependencies cache
+        id: deps_cache
         if: inputs.build_mode != 'engine-only'
         uses: actions/cache@v4
         with:
           path: |
-            support/idevice/target
-            browser/Reynard/JIT/RPPairing/libidevice_ffi.a
-          key: buildcache-idevice-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.idevice_commit.outputs.commit }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('support/idevice/Cargo.lock', 'support/idevice/Cargo.toml', 'tools/development/build-idevice.sh') }}
-          restore-keys: |
-            buildcache-idevice-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.idevice_commit.outputs.commit }}-${{ steps.rust_toolchain.outputs.hash }}-
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: app-deps-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('tools/development/build-deps.sh') }}
 
-      # P2 (Gemini): kiem tra .a da co sau restore — build-idevice.sh luon
-      # chay `cargo build` (khong co logic skip), nen phai gate o day thi
-      # moi tiet kiem duoc 2,2-2,9 phut. Key cache bao gom Cargo.lock/
-      # Cargo.toml/build-idevice.sh + rust hash nen .a tu cache la dung
-      # version; key miss -> build chay lai (cargo incremental, nhanh).
-      - name: Check idevice library
-        id: idevice_check
+      # Chi exact cache hit + du 3 file non-empty moi skip build-deps.sh;
+      # thieu file nao thi xoa het va build lai (tranh tron lib cu/moi).
+      - name: Check third-party dependencies
+        id: deps_check
         if: inputs.build_mode != 'engine-only'
         env:
-          IDEVICE_CACHE_HIT: ${{ steps.idevice_cache.outputs.cache-hit }}
+          DEPS_CACHE_HIT: ${{ steps.deps_cache.outputs.cache-hit }}
         run: |
-          # U01: only an EXACT idevice cache hit with a non-empty .a may skip
-          # Cargo. A restore-keys (fallback) hit, a missing .a, or an empty
-          # .a must rebuild — the old test (-f only) could reuse a stale .a.
-          if [ "$IDEVICE_CACHE_HIT" = "true" ] && [ -s browser/Reynard/JIT/RPPairing/libidevice_ffi.a ]; then
-            echo "lib_present=true" >> "$GITHUB_OUTPUT"
-            echo "libidevice_ffi.a present from exact idevice cache hit — skipping cargo build."
+          if [ "$DEPS_CACHE_HIT" = "true" ] && [ -s browser/Reynard/ThirdParty/idevice/libidevice_ffi.a ] && [ -s browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a ] && [ -s browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule ]; then
+            echo "deps_present=true" >> "$GITHUB_OUTPUT"
+            echo "Third-party deps present from exact cache hit — skipping build-deps.sh."
           else
-            rm -f browser/Reynard/JIT/RPPairing/libidevice_ffi.a
-            echo "lib_present=false" >> "$GITHUB_OUTPUT"
-            echo "libidevice_ffi.a missing/empty or idevice cache not an exact hit (cache-hit=$IDEVICE_CACHE_HIT) — will build it."
+            rm -f browser/Reynard/ThirdParty/idevice/libidevice_ffi.a browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+            echo "deps_present=false" >> "$GITHUB_OUTPUT"
+            echo "Third-party deps missing/incomplete or cache not an exact hit (cache-hit=$DEPS_CACHE_HIT) — will build them."
           fi
 
       - name: Set up sccache
         if: steps.prebuilt.outputs.prebuilt_ok != 'true'
         uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.21.0
 
       # Warm up the sccache server with retries: a transient GitHub cache
       # backend outage at startup otherwise aborts the whole multi-hour
@@ -508,11 +490,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: engine/firefox/obj-aarch64-apple-ios
-          key: gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
+          key: gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
           restore-keys: |
-            gecko-objdir-partial-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}-
-            gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-
-            gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
+            gecko-objdir-partial-${{ matrix.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}-
+            gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-
 
       - name: Build Gecko
         id: gecko_build
@@ -553,7 +534,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: engine/firefox/obj-aarch64-apple-ios
-          key: gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
+          key: gecko-objdir-${{ matrix.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
 
       # Claude run #15 (2026-11-17) proved the partial save itself can fail:
       # tar aborts with "file changed as we read it" on profile_log_*.json
@@ -581,21 +562,23 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: engine/firefox/obj-aarch64-apple-ios
-          key: gecko-objdir-partial-${{ matrix.variant }}-${{ runner.arch }}-xcode-26.6-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}-${{ github.run_number }}-${{ github.run_attempt }}
+          key: gecko-objdir-partial-${{ matrix.variant }}-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}-${{ github.run_number }}-${{ github.run_attempt }}
 
-      - name: Build idevice support library
-        if: inputs.build_mode != 'engine-only' && steps.idevice_check.outputs.lib_present != 'true'
-        run: ./tools/development/build-idevice.sh
-      # U01: the .a must exist and be non-empty after the build (or after an
-      # exact-hit skip) — a zero-byte .a must never reach packaging.
-      - name: Verify idevice library
+      - name: Build third-party dependencies
+        if: inputs.build_mode != 'engine-only' && steps.deps_check.outputs.deps_present != 'true'
+        run: |
+          chmod +x tools/development/build-deps.sh
+          ./tools/development/build-deps.sh
+      - name: Verify third-party dependencies
         if: inputs.build_mode != 'engine-only'
         run: |
-          if [ ! -s browser/Reynard/JIT/RPPairing/libidevice_ffi.a ]; then
-            echo "::error::libidevice_ffi.a missing or empty after build/check — refusing to continue."
-            exit 1
-          fi
-          echo "libidevice_ffi.a OK ($(wc -c < browser/Reynard/JIT/RPPairing/libidevice_ffi.a) bytes)"
+          for f in browser/Reynard/ThirdParty/idevice/libidevice_ffi.a browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule; do
+            if [ ! -s "$f" ]; then
+              echo "::error::$f missing or empty after build/check — refusing to continue."
+              exit 1
+            fi
+            echo "$f OK ($(wc -c < "$f") bytes)"
+          done
 
       - name: Install packaging dependencies
         if: inputs.build_mode != 'engine-only'
@@ -732,7 +715,7 @@ jobs:
     needs: [resolve]
     if: ${{ needs.resolve.outputs.should_build == 'true' && inputs.build_mode == 'app-only' }}
     name: "App-only ${{ matrix.variant == 'standard' && 'Build Standard / TrollStore' || 'Build Jailbroken' }}"
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -753,9 +736,9 @@ jobs:
       - name: Set up latest Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.6'
+          xcode-version: '27.2'
 
-      # U01: pin the Xcode version in the idevice cache key (the toolchain
+      # U01: pin the Xcode version in the deps cache key (the toolchain
       # in the key must match the runner that built the .a).
       - name: Record Xcode version for cache keys
         id: xcode_version
@@ -847,17 +830,7 @@ jobs:
           echo "GECKO_DIST_OVERRIDE=${GITHUB_WORKSPACE}/engine-prebuilt/dist" >> "$GITHUB_ENV"
           echo "prebuilt_ok=true" >> "$GITHUB_OUTPUT"
 
-      # Idevice init chay luon (xem ghi chu o job build): hashFiles() cua
-      # idevice cache key can Cargo.lock ton tai.
-      - name: Initialize idevice submodule
-        run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive support/idevice
-
-      # U01: pin the idevice submodule commit in the cache key.
-      - name: Record idevice submodule commit
-        id: idevice_commit
-        run: echo "commit=$(git -C support/idevice rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # 0.25.0: khong con idevice submodule — build-deps.sh tu fetch deps.
 
       # Xem ghi chu o job build: Rust giu khong gate (~0,1 phut) vi cache
       # key can rust hash truoc khi restore; chi `cargo build` la gate.
@@ -872,47 +845,44 @@ jobs:
 
       # Read-only restore: job nay chay song song, tuyet doi khong duoc
       # ghi cache (actions/cache@v4 tu save o post-job khi miss).
-      - name: Restore idevice build cache
-        id: idevice_cache
+      - name: Restore third-party dependencies cache
+        id: deps_cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            support/idevice/target
-            browser/Reynard/JIT/RPPairing/libidevice_ffi.a
-          key: buildcache-idevice-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.idevice_commit.outputs.commit }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('support/idevice/Cargo.lock', 'support/idevice/Cargo.toml', 'tools/development/build-idevice.sh') }}
-          restore-keys: |
-            buildcache-idevice-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.idevice_commit.outputs.commit }}-${{ steps.rust_toolchain.outputs.hash }}-
+            browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+            browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+            browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+          key: app-deps-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('tools/development/build-deps.sh') }}
 
-      - name: Check idevice library
-        id: idevice_check
+      - name: Check third-party dependencies
+        id: deps_check
         env:
-          IDEVICE_CACHE_HIT: ${{ steps.idevice_cache.outputs.cache-hit }}
+          DEPS_CACHE_HIT: ${{ steps.deps_cache.outputs.cache-hit }}
         run: |
-          # U01: only an EXACT idevice cache hit with a non-empty .a may skip
-          # Cargo. A restore-keys (fallback) hit, a missing .a, or an empty
-          # .a must rebuild — the old test (-f only) could reuse a stale .a.
-          if [ "$IDEVICE_CACHE_HIT" = "true" ] && [ -s browser/Reynard/JIT/RPPairing/libidevice_ffi.a ]; then
-            echo "lib_present=true" >> "$GITHUB_OUTPUT"
-            echo "libidevice_ffi.a present from exact idevice cache hit — skipping cargo build."
+          if [ "$DEPS_CACHE_HIT" = "true" ] && [ -s browser/Reynard/ThirdParty/idevice/libidevice_ffi.a ] && [ -s browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a ] && [ -s browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule ]; then
+            echo "deps_present=true" >> "$GITHUB_OUTPUT"
+            echo "Third-party deps present from exact cache hit — skipping build-deps.sh."
           else
-            rm -f browser/Reynard/JIT/RPPairing/libidevice_ffi.a
-            echo "lib_present=false" >> "$GITHUB_OUTPUT"
-            echo "libidevice_ffi.a missing/empty or idevice cache not an exact hit (cache-hit=$IDEVICE_CACHE_HIT) — will build it."
+            rm -f browser/Reynard/ThirdParty/idevice/libidevice_ffi.a browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+            echo "deps_present=false" >> "$GITHUB_OUTPUT"
+            echo "Third-party deps missing/incomplete or cache not an exact hit (cache-hit=$DEPS_CACHE_HIT) — will build them."
           fi
 
-      - name: Build idevice support library
-        if: steps.idevice_check.outputs.lib_present != 'true'
-        run: ./tools/development/build-idevice.sh
-
-      # U01: the .a must exist and be non-empty after the build (or after an
-      # exact-hit skip) — a zero-byte .a must never reach packaging.
-      - name: Verify idevice library
+      - name: Build third-party dependencies
+        if: steps.deps_check.outputs.deps_present != 'true'
         run: |
-          if [ ! -s browser/Reynard/JIT/RPPairing/libidevice_ffi.a ]; then
-            echo "::error::libidevice_ffi.a missing or empty after build/check — refusing to continue."
-            exit 1
-          fi
-          echo "libidevice_ffi.a OK ($(wc -c < browser/Reynard/JIT/RPPairing/libidevice_ffi.a) bytes)"
+          chmod +x tools/development/build-deps.sh
+          ./tools/development/build-deps.sh
+      - name: Verify third-party dependencies
+        run: |
+          for f in browser/Reynard/ThirdParty/idevice/libidevice_ffi.a browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule; do
+            if [ ! -s "$f" ]; then
+              echo "::error::$f missing or empty after build/check — refusing to continue."
+              exit 1
+            fi
+            echo "$f OK ($(wc -c < "$f") bytes)"
+          done
 
       - name: Install packaging dependencies
         run: brew install ldid
