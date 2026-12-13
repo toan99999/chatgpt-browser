@@ -24,7 +24,7 @@
 #
 # Cách dùng (trên runner macOS sau khi restore objdir exact-hit):
 #   tools/release/export-engine.sh --variant standard \
-#       --build-args '--use-sccache --auto-clobber' [--engine-id <id>]
+#       --build-args '' [--engine-id <id>]
 #
 # ĐÃ XÁC MINH (dry-run #4/#5/#6):
 #   - zstd có sẵn qua brew tại /opt/homebrew/bin/zstd (v1.6.0); NHƯNG
@@ -65,8 +65,8 @@ done
 [ -n "$OUT_DIR" ] || OUT_DIR="$ROOT_DIR/dist/engine-export"
 if [ -z "$BUILD_ARGS" ]; then
 	case "$VARIANT" in
-		nojemalloc) BUILD_ARGS="--disable-jemalloc --use-sccache --auto-clobber" ;;
-		*) BUILD_ARGS="--use-sccache --auto-clobber" ;;
+		nojemalloc) BUILD_ARGS="--disable-jemalloc" ;;
+		*) BUILD_ARGS="" ;;
 	esac
 fi
 
@@ -150,7 +150,7 @@ fi
 if command -v xcodebuild >/dev/null 2>&1; then
 	XCODE_VER="$(xcodebuild -version 2>/dev/null | tr '\n' ';')"
 else
-	XCODE_VER="xcode-26.6-pinned"
+	XCODE_VER="xcode-27.2-pinned"
 fi
 
 # F2 (2026-12-07): probe Clang bootstrap thật (~/.mozbuild) — Clang hiệu
