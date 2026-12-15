@@ -1,0 +1,175 @@
+name: Diag Incremental Engine
+
+# Chan doan seed objdir + H1 (2026-12-15): fresh checkout + apply patches
+# + restore objdir exact key cua main + REBUILD_CHECK=1 mach build co cap
+# thoi gian. KHONG save cache, KHONG publish, KHONG dong goi .tipa.
+# sccache o che do READ_ONLY de khong ghi them vao pool cache 10 GB.
+on:
+  push:
+    branches: [diag-incremental]
+    paths: [.github/workflows/diag-incremental.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Diag seed + H1 (standard)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    concurrency:
+      group: gecko-engine-writer-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: standard
+      SCCACHE_GHA_RW_MODE: READ_ONLY
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Record provenance
+        run: |
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "ref=${{ github.ref }}"
+          cat engine/release.txt || true
+          date -u +"now=%Y-%m-%dT%H:%M:%SZ"
+
+      - name: Set up latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.2'
+
+      - name: Install build dependencies
+        run: |
+          brew install python@3.14 zstd
+          echo "$(brew --prefix python@3.14)/libexec/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize Gecko submodule
+        run: git submodule update --init --depth 1 engine/firefox
+
+      - name: Update Gecko source
+        run: ./tools/development/update-gecko.sh
+
+      - name: Apply Gecko patches
+        run: ./tools/development/apply-patches.sh
+
+      - name: Gecko source state after patches
+        run: |
+          cd engine/firefox
+          echo "firefox HEAD=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+          echo "modified files: $(git status --porcelain 2>/dev/null | wc -l)"
+          date -u +"patched_at=%Y-%m-%dT%H:%M:%SZ"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Hash Rust toolchain for cache
+        id: rust_toolchain
+        run: echo "hash=$(rustc -Vv | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Gecko dependency cache (read-only)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.mozbuild
+          key: buildcache-gecko-deps-standard-${{ runner.arch }}-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
+          restore-keys: |
+            buildcache-gecko-deps-standard-${{ runner.arch }}-${{ steps.rust_toolchain.outputs.hash }}-
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.21.0
+
+      - name: Hash build args for cache key
+        id: build_args_hash
+        run: |
+          hash="$(printf '%s' '' | shasum -a 256 | cut -c1-16)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          echo "build_args_hash=$hash"
+
+      - name: Restore Gecko objdir cache (exact key, read-only)
+        id: gecko_objdir
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: engine/firefox/obj-aarch64-apple-ios
+          key: gecko-objdir-standard-${{ runner.arch }}-xcode-27.2-${{ steps.rust_toolchain.outputs.hash }}-${{ steps.build_args_hash.outputs.hash }}-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh', 'tools/development/apply-patches.sh') }}
+
+      - name: Inspect restored objdir vs fresh source
+        run: |
+          set +e
+          echo "cache-hit=${{ steps.gecko_objdir.outputs.cache-hit }}"
+          echo "cache-matched-key=${{ steps.gecko_objdir.outputs.cache-matched-key }}"
+          OBJ=engine/firefox/obj-aarch64-apple-ios
+          date -u +"inspected_at=%Y-%m-%dT%H:%M:%SZ"
+          du -sh "$OBJ" 2>/dev/null
+          ls "$OBJ" | head -30
+          echo "--- config.status backend ---"
+          grep -a -m5 "BUILD_BACKENDS" "$OBJ/config.status" 2>/dev/null
+          grep -a -m5 "MOZ_BUILD_APP\|topobjdir\|topsrcdir" "$OBJ/config.status" 2>/dev/null | head -5
+          echo "--- clobber markers ---"
+          ls -la "$OBJ"/.clobber* "$OBJ"/CLOBBER 2>/dev/null
+          find "$OBJ" -maxdepth 1 -name "*clobber*" 2>/dev/null
+          echo "--- mtime samples (source vs object) ---"
+          stat -f "%Sm %N" -t "%Y-%m-%dT%H:%M:%SZ" engine/firefox/gfx/thebes/gfxFont.cpp 2>/dev/null
+          find "$OBJ" -name "gfxFont.o" -exec stat -f "%Sm %N" -t "%Y-%m-%dT%H:%M:%SZ" {} \; 2>/dev/null | head -3
+          stat -f "%Sm %N" -t "%Y-%m-%dT%H:%M:%SZ" "$OBJ/config.status" 2>/dev/null
+          echo "--- counts ---"
+          echo "object files: $(find "$OBJ" -name '*.o' 2>/dev/null | wc -l)"
+          echo "source cpp newer than config.status: $(find engine/firefox -name '*.cpp' -newer "$OBJ/config.status" 2>/dev/null | wc -l)"
+          echo "source headers newer than config.status: $(find engine/firefox -name '*.h' -newer "$OBJ/config.status" 2>/dev/null | wc -l)"
+          df -h . | tail -1
+          vm_stat | head -5
+
+      - name: REBUILD_CHECK mach build (capped 30m)
+        id: diag_build
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          CC: clang
+          CXX: clang++
+          LD: ld64.lld
+          MOZ_NOSPAM: "1"
+          REBUILD_CHECK: "1"
+        run: |
+          date -u +"build_start=%Y-%m-%dT%H:%M:%SZ"
+          ./tools/development/build-gecko.sh 2>&1 | tee diag-build.log
+          echo "build_exit=${PIPESTATUS[0]}"
+          date -u +"build_end=%Y-%m-%dT%H:%M:%SZ"
+
+      - name: Summarize diagnostic build
+        if: always()
+        run: |
+          set +e
+          echo "diag_build outcome=${{ steps.diag_build.outcome }}"
+          wc -l diag-build.log
+          echo "--- first 80 lines ---"
+          head -80 diag-build.log
+          echo "--- rebuild/clobber/configure lines (first 60) ---"
+          grep -a -i -m60 "rebuild\|clobber\|reconfigur\|configure" diag-build.log
+          echo "--- compile line count ---"
+          grep -a -c "clang++\|rustc" diag-build.log
+          echo "--- last 40 lines ---"
+          tail -40 diag-build.log
+          sccache --show-stats || true
+
+      - name: Upload diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-incremental-log
+          path: diag-build.log
+          if-no-files-found: ignore
