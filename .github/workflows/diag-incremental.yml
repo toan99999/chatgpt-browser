@@ -134,6 +134,20 @@ jobs:
           df -h . | tail -1
           vm_stat | head -5
 
+      - name: Normalize source mtimes (diag round 2 A/B)
+        run: |
+          set -euo pipefail
+          OBJ=engine/firefox/obj-aarch64-apple-ios
+          echo "source files newer than objdir config.status before: $(find engine/firefox -path "$OBJ" -prune -o -path engine/firefox/.git -prune -o -type f -newer "$OBJ/config.status" -print | wc -l)"
+          # Round 1: AUTOCLOBBER xoa objdir ngay giay 18 vi CLOBBER/source
+          # checkout moi co mtime moi hon objdir. Vong 2: noi dung source
+          # giong het seed (exact key) nen dat mtime source = CLOBBER objdir
+          # de mach xet dung ban chat incremental. Production phai dung
+          # manifest hash, chi chuan hoa file khong doi.
+          find engine/firefox -path "$OBJ" -prune -o -path engine/firefox/.git -prune -o -type f -newer "$OBJ/config.status" -exec touch -r "$OBJ/CLOBBER" {} +
+          echo "source files newer than objdir config.status after: $(find engine/firefox -path "$OBJ" -prune -o -path engine/firefox/.git -prune -o -type f -newer "$OBJ/config.status" -print | wc -l)"
+          stat -f "%Sm %N" -t "%Y-%m-%dT%H:%M:%SZ" engine/firefox/CLOBBER "$OBJ/CLOBBER" || true
+
       - name: REBUILD_CHECK mach build (capped 30m)
         id: diag_build
         continue-on-error: true
