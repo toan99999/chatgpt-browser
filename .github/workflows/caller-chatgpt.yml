@@ -1,0 +1,84 @@
+# ChatGPT: build only the TrollStore .tipa (iOS 14 - 16.6.1, 17.0)
+# Run from Actions tab -> Build ChatGPT (TrollStore) -> Run workflow
+# Result: artifact ChatGPT-TrollStore.tipa, install with TrollStore on iOS 17.0
+name: Build ChatGPT (TrollStore)
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build mode: auto (default — try prebuilt, fall back to full Gecko build), app-only (require a verified prebuilt; fail instead of falling back), engine-only (compile/resume the engine; skip app packaging)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - app-only
+          - engine-only
+      build_omnijar:
+        description: "B.6 trial (opt-in): stage omni.ja from the engine and copy it into the app"
+        required: false
+        default: false
+        type: boolean
+      strip_gecko_symbols:
+        description: "Strip local symbols (-x) from Gecko binaries in AddGecko.sh (default ON since Phase 1A+T6 acceptance 2026-12-13; uncheck for an unstripped build)"
+        required: false
+        default: true
+        type: boolean
+      strip_gecko_allowlist:
+        description: "Space-separated Gecko binaries to strip with -x when strip_gecko_symbols=true (default: T6 list — XUL + 4 dylibs)"
+        required: false
+        default: 'XUL libGLESv2.dylib libgkcodecs.dylib libmozavcodec.dylib libmozinference.dylib'
+        type: string
+      engine_source_repo:
+        description: "T3-X: repository holding the prebuilt engine release (e.g. toan99999/muse-browser). Empty = this repository."
+        required: false
+        default: ''
+        type: string
+      seed_mode:
+        description: "Seed reuse: cold-only (default, safe: no objdir restore, cold build seeds fresh objdir) or auto (guarded incremental restore; enable only after v3 tests pass)"
+        required: false
+        default: cold-only
+        type: choice
+        options:
+          - cold-only
+          - auto
+
+  # keep-warm — scheduled cache-hit build twice a week (Sun & Wed 03:00 UTC) so the Gecko objdir/sccache caches stay warm; free on public repos.
+  schedule:
+    - cron: '0 3 * * 0,3'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-chatgpt.yml'
+      - '.github/workflows/build.yml'
+      - 'browser/**'
+      - 'tools/release/**'
+      # B.3 — Build lại khi engine/patch/toolchain đổi (trước đây thiếu nên
+      # sửa patch C++ không tự trigger build).
+      - 'engine/release.txt'
+      - 'patches/**'
+      - 'tools/development/**'
+
+# Caller giữ contents: read (build app thường chỉ cần đọc). Publish Prebuilt
+# Engine làm ở workflow chuyên biệt .github/workflows/publish-engine.yml
+# (có contents: write riêng) — reusable workflow không thể tự nâng quyền
+# vượt caller, nên KHÔNG nhét export vào đây (phát hiện của GPT, B.1).
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      checkout_ref: ${{ github.sha }}
+      build_normal_ipa: false
+      build_trollstore_tipa: true
+      build_jailbroken_ipa: false
+      # P2: push/schedule khong co inputs -> `||` tra ve mac dinh (auto /
+      # false / ''), khong ghi de default cua build.yml.
+      build_mode: ${{ inputs.build_mode || 'auto' }}
+      build_omnijar: ${{ inputs.build_omnijar || false }}
+      strip_gecko_symbols: ${{ inputs.strip_gecko_symbols || false }}
+      strip_gecko_allowlist: ${{ inputs.strip_gecko_allowlist || 'XUL' }}
+      engine_source_repo: ${{ inputs.engine_source_repo || '' }}
+      seed_mode: ${{ inputs.seed_mode || (github.event_name == 'schedule' && 'auto' || 'cold-only') }}
