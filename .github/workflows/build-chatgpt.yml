@@ -65,6 +65,7 @@ on:
 # vượt caller, nên KHÔNG nhét export vào đây (phát hiện của GPT, B.1).
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
