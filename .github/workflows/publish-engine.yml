@@ -109,6 +109,18 @@ jobs:
       - name: Apply Gecko patches
         run: ./tools/development/apply-patches.sh
 
+      # 0.26.1 publish #16 attempt 3+4 fail "No space left on device"
+      # khi Restore Gecko objdir cache: workflow này chưa có bước giải
+      # phóng disk như build.yml (upstream 0.26.x 46e9f6e). Chạy trước
+      # cả hai bước restore cache nặng (dependencies + objdir).
+      - name: Free up disk space
+        run: |
+          df -h /
+          find /Applications -maxdepth 1 -type d -name 'Xcode*.app' ! -path "$MD_APPLE_SDK_ROOT" -exec sudo rm -rf {} +
+          xcrun simctl runtime delete all || true
+          rm -rf "$ANDROID_HOME"
+          df -h /
+
       # Khôi phục cache dependencies để probe F2 đọc được Clang bootstrap
       # thật trong ~/.mozbuild (workflow này trước đây không restore nên
       # probe báo "not-found"). Dùng cache/restore (chỉ đọc, KHÔNG lưu):
