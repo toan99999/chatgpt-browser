@@ -257,6 +257,16 @@ jobs:
         id: xcode_version
         run: echo "version=$(xcodebuild -version | head -n 1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
+      # Upstream 0.26.x (46e9f6e): free disk before the Gecko build so
+      # checkpoint/cache saves do not fail on a full runner. Only when no
+      # prebuilt will be used (engine actually compiles in this job).
+      - name: Free up disk space
+        if: ${{ env.PREBUILT_FOUND != 'true' }}
+        run: |
+          find /Applications -maxdepth 1 -type d -name 'Xcode*.app' ! -path "$MD_APPLE_SDK_ROOT" -exec sudo rm -rf {} +
+          xcrun simctl runtime delete all
+          rm -rf "$ANDROID_HOME"
+
       # B.2 — Có Prebuilt khớp ENGINE_ID: tải + xác minh, nhảy thẳng build-app.
       # Thất bại ở bước này (continue-on-error) thì rơi về fallback objdir /
       # mach build bên dưới — KHÔNG fail cả job vì prebuilt.
