@@ -37,45 +37,20 @@ mkdir -p "${GECKOVIEW_FW_FRAMEWORKS}"
 cp -fL "${GECKO_DIST_BIN}/"*.dylib "${FRAMEWORKS_DIR}/"
 cp -fL "${GECKO_DIST_BIN}/XUL" "${FRAMEWORKS_DIR}/XUL"
 
-# B.5 — Strip local symbol (strip -x), MẶC ĐỊNH TẮT (STRIP_GECKO_SYMBOLS=0).
-# Vị trí: ngay sau cp -fL, TRƯỚC vòng lặp codesign (binary chỉ ký 1 lần).
-# CHỈ strip theo allowlist; vòng thử ĐẦU TIÊN chỉ có XUL. Mở rộng dần bằng
-# STRIP_GECKO_ALLOWLIST, ví dụ:
-#   STRIP_GECKO_ALLOWLIST="XUL libGLESv2.dylib libgkcodecs.dylib libmozavcodec.dylib libmozinference.dylib"
-# KHÔNG BAO GIỜ strip: libswift_Concurrency.dylib, Reynard (app ChatGPT),
-# app extension, thư viện NSS. strip -x chỉ cắt local symbol trong LC_SYMTAB,
-# không chạm dynamic symbol (dlsym vẫn tra được) và không xóa entitlements
-# chưa ký — nhưng phía browser sạch không có nghĩa XUL nội bộ an toàn tuyệt đối.
-# TIÊU CHÍ NGHIỆM THU (GPT yêu cầu, đo trên bản thử trước khi bật mặc định):
-#   - Dung lượng: đo TIPA, XUL và symbol table TRƯỚC/SAU strip.
-#   - Metadata: bảo toàn dữ liệu Mach-O cần thiết (kiểm tra 1 lần).
-#   - Chữ ký: kiểm tra binary đã sửa + kết quả codesign sau strip.
-#   - TrollStore: cài mới VÀ cập nhật đều thành công.
-#   - JIT: duyệt web nặng bình thường (JIT hoạt động).
-#   - WebExtensions: không lỗi hồi quy.
-#   - Crash reporting: phân tích được bằng artifact tương ứng (gói debug B.1).
-# Chỉ bật mặc định sau khi người dùng chấp thuận đổi chính sách giữ symbol
-# ngày 13/11/2026. Kỳ vọng có điều kiện (chưa đo thực tế): giảm 8–11 MB TIPA.
+# QUY TẮC CỨNG (26/12/2026): CẤM STRIP.
+# Bản 0.26.1 có strip T6 gây thoát app sau ~15 giây trên máy thật
+# (iPhone 14, iOS 16.6 TrollStore; chứng minh trên MuSe cùng engine,
+# bản không strip ổn định). Từ chối cứng nếu biến môi trường nào vô
+# tình bật STRIP_GECKO_SYMBOLS khác 0 — lớp khóa thứ hai sau caller
+# build-chatgpt.yml (default false + truyền cứng false).
 STRIP_GECKO_SYMBOLS="${STRIP_GECKO_SYMBOLS:-0}"
-STRIP_GECKO_ALLOWLIST="${STRIP_GECKO_ALLOWLIST:-XUL}"
-if [ "${STRIP_GECKO_SYMBOLS}" = "1" ]; then
-	stripped=0
-	for strip_file in ${STRIP_GECKO_ALLOWLIST}; do
-		if [ -f "${FRAMEWORKS_DIR}/${strip_file}" ]; then
-			echo "AddGecko.sh: strip -x ${strip_file}"
-			xcrun strip -x "${FRAMEWORKS_DIR}/${strip_file}" || { echo "AddGecko.sh: ERROR: strip failed for ${strip_file}"; exit 1; }
-			stripped=$((stripped + 1))
-		else
-			echo "AddGecko.sh: ERROR: strip target missing: ${strip_file}"
-			exit 1
-		fi
-	done
-	if [ "${stripped}" = "0" ]; then
-		echo "AddGecko.sh: ERROR: STRIP_GECKO_SYMBOLS=1 but nothing was stripped"
-		exit 1
-	fi
+if [ "${STRIP_GECKO_SYMBOLS}" != "0" ]; then
+	echo "AddGecko.sh: ERROR: STRIP_GECKO_SYMBOLS=${STRIP_GECKO_SYMBOLS} bị chặn cứng (strip gây thoát app sau ~15s ở bản 0.26.1)." >&2
+	exit 1
 fi
 
+# Giữ nguyên vòng codesign wildcard đã nghiệm thu (thu hẹp phạm vi ký
+# nằm ngoài Phase 1, không thêm biến số hồi quy).
 for file in "${FRAMEWORKS_DIR}/XUL" "${FRAMEWORKS_DIR}/"*.dylib; do
 	if [ -f "${file}" ]; then
 		codesign --force --sign "${SIGN_IDENTITY}" --preserve-metadata=identifier,entitlements "${file}"
@@ -109,11 +84,19 @@ fi
 # chỉ là text/tên, file binary không chạy được trên iOS jailed.
 # GIỮ plugin-container (có tham chiếu tên tiến trình con, chưa chứng minh xong).
 # shellcheck disable=SC2086
-rsync -pvtrlL --delete --delete-excluded --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" --exclude "certutil" --exclude "pk12util" --exclude "pingsender" --exclude "xpcshell" --exclude ".lldbinit" --exclude "*.gtest" --exclude "gmp-fake*" --exclude ".mkdir.done" ${OMNI_RSYNC_EXCLUDES} "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
+# Phase 1: loai sentinel .purgecaches (lot vao bundle read-only tren iOS
+# thi Gecko xoa startupCache/ScriptPreloader o MOI lan mo app) va bo -v
+# (khong xa ~2.690 dong log vao pipe cua xcodebuild).
+rsync -ptrlL --delete --delete-excluded --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" --exclude "certutil" --exclude "pk12util" --exclude "pingsender" --exclude "xpcshell" --exclude ".lldbinit" --exclude "*.gtest" --exclude "gmp-fake*" --exclude ".mkdir.done" --exclude ".purgecaches" ${OMNI_RSYNC_EXCLUDES} "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
 
 # B.6 — Chép omni.ja đã staging vào GeckoView.framework/Frameworks/ (nếu có).
-if [ "${OMNIJA_ENABLED}" = "1" ] && [ -f "${GECKO_DIST}/omni.ja" ]; then
-	cp -fL "${GECKO_DIST}/omni.ja" "${GECKOVIEW_FW_FRAMEWORKS}/omni.ja"
+# OMNIJA_PATH (workflow đặt sau khi stage thành công) là đường dẫn tuyệt
+# đối đồng bộ với build.yml; không có thì rơi về ${GECKO_DIST}/omni.ja.
+# Vẫn gate cứng theo OMNIJA_ENABLED=1 (U12): build_omnijar=false thì
+# không chép bất kể OMNIJA_PATH có sót trong môi trường hay không.
+OMNIJA_PATH="${OMNIJA_PATH:-${GECKO_DIST}/omni.ja}"
+if [ "${OMNIJA_ENABLED}" = "1" ] && [ -f "${OMNIJA_PATH}" ]; then
+	cp -fL "${OMNIJA_PATH}" "${GECKOVIEW_FW_FRAMEWORKS}/omni.ja"
 fi
 # B.6 — chrome.manifest do mozpack sinh ra (nằm cạnh omni.ja ở ${GECKO_DIST}/,
 # với các entry đã viết lại thành jar:omni.ja!...) thì ghi đè lên bản gốc
